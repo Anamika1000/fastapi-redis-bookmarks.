@@ -1,52 +1,59 @@
+
 pipeline {
     agent any
 
     environment {
-        IMAGE_NAME = 'anamika1000/fastapi-redis-bookmarks'
-        DOCKER_CREDENTIALS_ID = 'dockerhub-creds'
+        DOCKER_IMAGE = "anamika1000/fastapi-redis-bookmarks"
+        IMAGE_TAG = "2"
     }
 
     stages {
+
         stage('Checkout') {
             steps {
-                checkout scm
+                git branch: 'main',
+                    url: 'https://github.com/Anamika1000/fastapi-redis-bookmarks.git'
             }
         }
 
         stage('Build Docker Image') {
             steps {
                 sh '''
-                    docker build -t ${IMAGE_NAME}:${BUILD_NUMBER} .
-                    docker tag ${IMAGE_NAME}:${BUILD_NUMBER} ${IMAGE_NAME}:latest
+                    docker build -t ${DOCKER_IMAGE}:${IMAGE_TAG} .
                 '''
+            }
+        }
+
+        stage('Login to Docker Hub') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'dockerhub-credentials',
+                        usernameVariable: 'DOCKER_USER',
+                        passwordVariable: 'DOCKER_PASS'
+                    )
+                ]) {
+                    sh '''
+                        echo "$DOCKER_PASS" | docker login \
+                        -u "$DOCKER_USER" --password-stdin
+                    '''
+                }
             }
         }
 
         stage('Push to Docker Hub') {
             steps {
-                withCredentials([usernamePassword(
-                    credentialsId: "${DOCKER_CREDENTIALS_ID}",
-                    usernameVariable: 'DOCKERHUB_USER',
-                    passwordVariable: 'DOCKERHUB_TOKEN'
-                )]) {
-                    sh '''
-                        echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USER" --password-stdin
-                        docker push ${IMAGE_NAME}:${BUILD_NUMBER}
-                        docker push ${IMAGE_NAME}:latest
-                        docker logout
-                    '''
-                }
+                sh '''
+                    docker push ${DOCKER_IMAGE}:${IMAGE_TAG}
+                '''
             }
         }
 
         stage('Deploy with Docker Compose') {
             steps {
                 sh '''
-                    export DOCKERHUB_USERNAME="${IMAGE_NAME%%/*}"
-                    docker compose down
-                    docker compose pull api
-                    docker compose up -d --no-build
-                    docker compose ps
+                    docker compose down || true
+                    docker compose up -d --build
                 '''
             }
         }
@@ -54,30 +61,22 @@ pipeline {
         stage('Verify Application') {
             steps {
                 sh '''
-                    for attempt in $(seq 1 20); do
-                        if curl --fail --silent http://localhost:8000/health; then
-                            echo "Application is healthy"
-                            exit 0
-                        fi
-                        sleep 5
-                    done
-                    echo "Application health check failed"
-                    docker compose logs api redis
-                    exit 1
+                    sleep 10
+                    curl -f http://localhost:8000/docs
                 '''
             }
         }
     }
 
     post {
-        always {
-            sh 'docker image prune -f || true'
-        }
         success {
-            echo 'Two-tier Bookmarks application deployed successfully.'
+            echo 'FastAPI application deployed successfully!'
         }
         failure {
-            echo 'Pipeline failed. Check the stage logs and Docker Compose logs.'
+            echo 'Pipeline failed. Check the stage logs.'
+        }
+        always {
+            sh 'docker image prune -f'
         }
     }
 }
